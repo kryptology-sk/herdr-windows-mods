@@ -1,7 +1,8 @@
 // História — bočný panel so zoznamom minulých rozhovorov Claude Code, Codexu a agy
 // pre priečinok, v ktorom sa práve pracuje (ten istý ako v paneli Files).
-// Číta len lokálne súbory a nič nezapisuje, bez siete. Z obsahu rozhovorov ide von
-// len názov alebo začiatok prvej správy človeka:
+// Číta len súbory a nič nezapisuje. Popri tomto počítači číta aj vzdialené stroje s Linuxom,
+// na ktorých je v Herdri otvorený priestor — cez spojenie Herdru, sám sieť nevolá.
+// Z obsahu rozhovorov ide von len názov alebo začiatok prvej správy človeka:
 // - Claude: ~/.claude/projects/<priečinok>/<id>.jsonl, názov z custom-title, inak ai-title,
 //   bežiace sedenia z ~/.claude/sessions/<pid>.json so živým procesom,
 // - Codex: ~/.codex/sessions/RRRR/MM/DD/rollout-*.jsonl, len interaktívne (source cli
@@ -26,6 +27,10 @@ const CITANIE_MS = 30000;
 // Koľko najnovších rozhovorov sa načíta (v nich sa hľadá) a koľko riadkov sa ukáže.
 const NACITAT = 500;
 const ZOBRAZIT = 40;
+// Koreň projektov vo Windows a na vzdialenom stroji (`~` je domov na tom stroji). Rozhovor prenesený
+// z Windows má v prepise cestu Windows, na stroji sa otvára v zodpovedajúcom priečinku. Pri ceste
+// Windows sa hľadá táto časť, diskom a menom používateľa sa cesty môžu líšiť.
+const KORENE = { windows: "\\Dokumenty\\data\\AI\\claude_code", linux: "~/claude_code" };
 
 // Texty panela po anglicky a po slovensky, s rovnakými kľúčmi. Text s hodnotami je funkcia.
 const TEXTY = {
@@ -41,8 +46,8 @@ const TEXTY = {
     bezPriecinka: "folder no longer exists",
     teraz: "now",
     ziadnyPriecinok: "no folder",
-    inyPocitac: "history is only for folders on this computer",
     chyba: "history could not be loaded",
+    chybaZdroja: (stroj) => `history from ${stroj ?? "this computer"} could not be loaded`,
     nacitava: "loading…",
     ziadneRozhovory: "no conversations",
     ziadneVPriecinku: "no conversations in this folder",
@@ -65,8 +70,8 @@ const TEXTY = {
     bezPriecinka: "priečinok už neexistuje",
     teraz: "teraz",
     ziadnyPriecinok: "žiadny priečinok",
-    inyPocitac: "história je len pre priečinky na tomto počítači",
     chyba: "históriu sa nepodarilo načítať",
+    chybaZdroja: (stroj) => `históriu ${stroj ? `zo stroja ${stroj}` : "z tohto počítača"} sa nepodarilo načítať`,
     nacitava: "načítava sa…",
     ziadneRozhovory: "žiadne rozhovory",
     ziadneVPriecinku: "žiadne rozhovory v tomto priečinku",
@@ -228,6 +233,266 @@ const HISTORIA_PS = [
   "@{ spolu = [int]($vysledok.Count + $kand.Count - $vyriesene); zoznam = @($vysledok) } | ConvertTo-Json -Compress -Depth 4 }",
 ].join(" ");
 
+// To isté pre vzdialený stroj s Linuxom, Python 3 bez závislostí. Zdroje, filtre, limity aj tvar
+// výstupu sú ako v HISTORIA_PS. Argumenty sú priečinok (cesta Linuxu alebo Windows), 1 pre „všade"
+// a dvojica KORENE. Polia priecinok a existuje posiela vždy — priecinok je miesto, kde sa má
+// rozhovor na stroji otvoriť, a keď pôvodný neexistuje, je to koreň projektov, inak domov.
+const HISTORIA_PY = String.raw`
+import json, os, re, sys, time
+from datetime import datetime
+
+doma, teraz, MIB = os.path.expanduser("~"), time.time(), 1048576
+vsade, windows, koren = sys.argv[2] == "1", sys.argv[3], os.path.expanduser(sys.argv[4])
+UUID = re.compile("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+
+# Cesta bez koncovej lomky. Cesta Windows pod koreňom projektov sa prevedie na cestu tohto stroja.
+def normal(cesta):
+    p = str(cesta or "").strip()
+    if not re.match(r"[\\/?]*[A-Za-z]:[\\/]", p):
+        return p.rstrip("/") or p
+    p = p.replace("/", "\\").rstrip("\\")
+    m = re.search(re.escape(windows) + r"(?=\\|$)", p, re.I)
+    return koren + p[m.end():].replace("\\", "/") if m else p
+
+# Prvých alebo posledných najviac bajtov súboru ako text, pri konci bez načatého prvého riadku.
+def usek(cesta, od_konca, najviac):
+    with open(cesta, "rb") as f:
+        od = max(0, f.seek(0, 2) - najviac) if od_konca else 0
+        f.seek(od)
+        b = f.read(najviac)
+    return (b[b.find(b"\n") + 1:] if od else b).decode("utf-8", "replace")
+
+def prvy_riadok(cesta):
+    with open(cesta, "rb") as f:
+        return json.loads(f.readline())
+
+# Súbory priečinka s danou príponou ako dvojice (názov bez prípony, os.DirEntry).
+def subory(adresar, pripona):
+    try:
+        return [(s.name[:-len(pripona)], s) for s in os.scandir(adresar) if s.name.endswith(pripona) and s.is_file()]
+    except OSError:
+        return []
+
+def znacka(typ):
+    return '"type":"' + typ + '"'
+
+# Celý riadok JSONL okolo pozície i. Nedopísaný alebo poškodený riadok je prázdny záznam.
+def riadok_okolo(text, i):
+    b = text.find("\n", i)
+    try:
+        o = json.loads(text[text.rfind("\n", 0, i) + 1:b]) if b >= 0 else {}
+    except ValueError:
+        o = {}
+    return o if isinstance(o, dict) else {}
+
+def riadky(text, typ):
+    i = text.find(znacka(typ))
+    while i >= 0:
+        yield riadok_okolo(text, i)
+        i = text.find(znacka(typ), i + 1)
+
+# Hodnota kľúča z posledného celého záznamu daného typu (pre názov).
+def hodnota(text, typ, kluc):
+    i = text.rfind(znacka(typ))
+    while i >= 0:
+        o = riadok_okolo(text, i)
+        if o.get("type") == typ and o.get(kluc):
+            return str(o[kluc])
+        i = text.rfind(znacka(typ), 0, i)
+
+# Začiatok správy na jednom riadku bez značiek, najviac 60 znakov.
+def zaciatok(t):
+    return re.sub(r"\s+", " ", re.sub("<[^>]*>", " ", str(t or ""))).strip()[:60].rstrip()
+
+def sprava_claude(o):
+    if o.get("type") != "user" or o.get("isMeta") or o.get("isSidechain"):
+        return ""
+    c = o["message"]["content"]
+    return c if isinstance(c, str) else " ".join(str(x.get("text") or "") for x in c if isinstance(x, dict) and x.get("type") == "text")
+
+def sprava_codex(o):
+    return o["payload"]["message"] if o.get("type") == "event_msg" and o["payload"]["type"] == "user_message" else ""
+
+def prva_sprava(cesta, typ, sprava):
+    for o in riadky(usek(cesta, False, MIB), typ):
+        try:
+            t = zaciatok(sprava(o))
+        except Exception:
+            continue
+        if t:
+            return t
+
+def nazov_claude(cesta, dlzka):
+    for najviac in (65536, MIB, 8 * MIB):
+        text = usek(cesta, True, najviac)
+        n = hodnota(text, "custom-title", "customTitle") or hodnota(text, "ai-title", "aiTitle")
+        if n:
+            return n
+        if dlzka <= najviac:
+            break
+    return prva_sprava(cesta, "user", sprava_claude)
+
+agy, meta = doma + "/.gemini/antigravity-cli", {}
+
+def prepis_agy(ident):
+    return prvy_riadok(agy + "/brain/" + ident + "/.system_generated/logs/transcript.jsonl")
+
+def nazov_agy(ident):
+    s = (meta.get(ident) or {}).get("summary") or {}
+    if s.get("Title"):
+        return str(s["Title"])
+    a = agy + "/annotations/" + ident + ".pbtxt"
+    m = re.search(r'title:"((?:[^"\\]|\\.)*)"', usek(a, False, 65536)) if os.path.isfile(a) else None
+    if m and m.group(1):
+        return re.sub(r"\\(.)", r"\1", m.group(1))
+    if s.get("Preview"):
+        return zaciatok(s["Preview"])
+    k = prepis_agy(ident)
+    return zaciatok(k["content"]) if k["type"] == "USER_INPUT" else None
+
+# Dočasné priečinky (skúšobné behy) režim „všade" vynecháva.
+docasne = {normal(os.environ.get("TMPDIR", "/tmp")), "/tmp", "/var/tmp"}
+
+def docasny(p):
+    return any(p == t or p.startswith(t + "/") for t in docasne)
+
+ciel = normal(sys.argv[1])
+
+def patri(p):
+    return not docasny(p) if vsade else p == ciel
+
+# Pôvodný priečinok rozhovoru Claude je prvé pole cwd v prepise (neskôr sa mení s príkazom cd).
+def cwd_claude(cesta):
+    for najviac in (65536, MIB):
+        m = re.search(r'"cwd":("(?:[^"\\]|\\.)*")', usek(cesta, False, najviac))
+        if m:
+            return normal(json.loads(m.group(1)))
+
+# Živý proces, ktorý vznikol pred zápisom o sedení — neskorší dostal len uvoľnené číslo.
+def zije(pid, zapisane):
+    with open("/proc/%d/stat" % pid) as f:
+        tiky = int(f.read().rpartition(")")[2].split()[19])
+    with open("/proc/stat") as f:
+        start = int(re.search(r"btime (\d+)", f.read()).group(1)) + tiky / os.sysconf("SC_CLK_TCK")
+    return not zapisane or start <= zapisane / 1000 + 5
+
+# Najprv kandidáti bez čítania názvov (program, id, cesta, dĺžka, čas zmeny, priečinok), názvy až pre najnovších.
+kand, bezia, mena = [], set(), {}
+
+def pomlcky(p):
+    return re.sub("[^a-zA-Z0-9]", "-", p)
+
+try:
+    for pid, s in subory(doma + "/.claude/sessions", ".json"):
+        try:
+            o = json.loads(usek(s.path, False, MIB))
+            if pid.isdigit() and zije(int(o["pid"]), o.get("startedAt")):
+                bezia.add(o["sessionId"])
+        except Exception:
+            pass
+    projekty = doma + "/.claude/projects"
+    adresare, n = os.listdir(projekty), pomlcky(ciel)
+    if vsade:
+        adresare = [a for a in adresare if not any((a + "-").startswith(pomlcky(t) + "-") for t in docasne)]
+    else:
+        adresare = [a for a in adresare if a == n] or [a for a in adresare if len(n) > 200 and a.startswith(n[:200])][:1]
+    for a in adresare:
+        for ident, s in subory(projekty + "/" + a, ".jsonl"):
+            if UUID.fullmatch(ident):
+                kand.append(("claude", ident, s.path, s.stat().st_size, int(s.stat().st_mtime), ciel))
+except Exception:
+    pass
+
+# Codex: len interaktívne vlákna priečinka.
+try:
+    for r in usek(doma + "/.codex/session_index.jsonl", False, 64 * MIB).split("\n"):
+        try:
+            o = json.loads(r)
+            if o["id"] and o["thread_name"]:
+                mena[o["id"]] = str(o["thread_name"])
+        except Exception:
+            pass
+except OSError:
+    pass
+for adresar, _, _ in os.walk(doma + "/.codex/sessions"):
+    for nazov, s in subory(adresar, ".jsonl"):
+        try:
+            m = prvy_riadok(s.path) if nazov.startswith("rollout-") else {}
+            p = m.get("payload") or {}
+            pc = normal(p.get("cwd"))
+            if m.get("type") != "session_meta" or not patri(pc) or p.get("source") not in ("cli", "vscode") or p.get("thread_source") not in (None, "", "user"):
+                continue
+            if UUID.fullmatch(p["id"]):
+                kand.append(("codex", p["id"], s.path, s.stat().st_size, int(s.stat().st_mtime), pc))
+        except Exception:
+            pass
+
+# agy: len rozhovory, do ktorých sa písalo v termináli (history.jsonl). Prvá správa sa tam zapisuje bez id,
+# rozhovor sa jej priradí podľa času prvého kroku prepisu (do 5 s).
+try:
+    idy, bez_id = {}, []
+    for r in usek(agy + "/history.jsonl", False, 64 * MIB).split("\n"):
+        try:
+            o = json.loads(r)
+            w = normal(o.get("workspace"))
+            if not patri(w):
+                continue
+            if o.get("conversationId"):
+                idy[o["conversationId"]] = w
+            elif o.get("type") != "slash_command" and o.get("timestamp"):
+                bez_id.append((o["timestamp"] / 1000, w))
+        except Exception:
+            pass
+    databazy = dict(subory(agy + "/conversations", ".db"))
+    for ident in databazy if bez_id else ():
+        try:
+            if UUID.fullmatch(ident) and ident not in idy:
+                cas = datetime.fromisoformat(prepis_agy(ident)["created_at"]).timestamp()
+                idy[ident] = next(w for t, w in bez_id if abs(t - cas) <= 5)
+        except Exception:
+            pass
+    try:
+        meta = json.loads(usek(agy + "/cache/conversation_metadata.json", False, 64 * MIB))["conversations"]
+    except Exception:
+        pass
+    for ident, w in idy.items():
+        try:
+            if ident in databazy:
+                z = databazy[ident].stat().st_mtime
+            else:
+                z = datetime.fromisoformat(meta[ident]["last_modified_time"]).timestamp()
+            if UUID.fullmatch(ident):
+                kand.append(("agy", ident, None, 0, int(z), w))
+        except Exception:
+            pass
+except OSError:
+    pass
+
+# Názvy len pre najnovších kandidátov, kým sa nenazbiera dosť rozhovorov so správou človeka.
+zoznam, vyriesene = [], 0
+for program, ident, cesta, dlzka, zmenene, pc in sorted(kand, key=lambda k: -k[4]):
+    if len(zoznam) >= ${NACITAT}:
+        break
+    vyriesene += 1
+    try:
+        if program == "claude":
+            n = nazov_claude(cesta, dlzka)
+            if n and vsade:
+                pc = cwd_claude(cesta)
+        elif program == "codex":
+            n = mena.get(ident) or prva_sprava(cesta, "user_message", sprava_codex)
+        else:
+            n = nazov_agy(ident)
+        if not n or not pc or (vsade and docasny(pc)):
+            continue
+        kde = next((p for p in (pc, koren) if os.path.isdir(p)), doma)
+        bezi = ident in bezia if program == "claude" else teraz - zmenene < 120
+        zoznam.append({"id": ident, "program": program, "nazov": n, "zmenene": zmenene, "bezi": bezi, "priecinok": kde, "existuje": True})
+    except Exception:
+        pass
+print(json.dumps({"spolu": len(zoznam) + len(kand) - vyriesene, "zoznam": zoznam}))
+`;
+
 // Kľúč programu v tabuľke programov Herdru (knownAgents) — odtiaľ ikona, ako v dodávaných modoch.
 const PROGRAMY = { claude: "claude", codex: "codex", agy: "antigravity" };
 
@@ -256,37 +521,45 @@ const naPorovnanie = (s) => String(s).normalize("NFD").replace(/\p{M}/gu, "").to
 // Cesta na porovnanie dvoch priečinkov: rovnaké lomky, bez lomky na konci, malé písmená.
 const normCesta = (p) => String(p ?? "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
 
-// Otvorený priestor, do ktorého patrí rozhovor z daného priečinka, alebo null.
+// Stroj z adresy terminálu („vps/t7"), null je tento počítač.
+const strojTerminalu = (adresa) => (adresa?.includes("/") ? adresa.split("/")[0] : null);
+
+// Vzdialené stroje, na ktorých je otvorený priestor, a stroj aktívneho terminálu.
+const stroje = (on = null) => [...new Set([...spaces().map((s) => s.machine), on])].filter(Boolean).sort();
+
+// Otvorený priestor na danom stroji, do ktorého patrí rozhovor z daného priečinka, alebo null.
 // Priečinok evidovaný pri priestore (`folder`) sa na to nehodí, je to len miesto, kde priestor
 // vznikol. Rozhoduje preto 1. priestor pomenovaný ako posledný priečinok cesty („web"),
 // 2. priestor, v ktorom v tom priečinku práve beží najviac terminálov (štítok `herdr.space`).
-function priestorPre(priecinok) {
+// Štítok nesie id priestoru bez predpony stroja, spaces() ju má.
+function priestorPre(priecinok, stroj = null) {
   const ciel = normCesta(priecinok), meno = naPorovnanie(ciel.split("/").pop());
-  const miestne = spaces().filter((s) => !s.machine);
+  const miestne = spaces().filter((s) => (s.machine ?? null) === stroj);
   const podlaMena = miestne.find((s) => naPorovnanie(s.name) === meno);
   if (podlaMena) return podlaMena;
   const pocty = new Map();
   for (const t of terminals()) {
     const id = t.labels?.["herdr.space"];
-    if (t.state !== "live" || !id || normCesta(t.cwd) !== ciel) continue;
+    if (t.state !== "live" || !id || normCesta(t.cwd) !== ciel || strojTerminalu(t.address) !== stroj) continue;
     pocty.set(id, (pocty.get(id) ?? 0) + 1);
   }
   const najviac = [...pocty.entries()].sort((a, b) => b[1] - a[1])[0];
-  return najviac ? miestne.find((s) => s.id === najviac[0]) ?? null : null;
+  return najviac ? miestne.find((s) => s.id === (stroj ? `${stroj}/` : "") + najviac[0]) ?? null : null;
 }
 
 const nazovPriecinka = (cwd) => String(cwd ?? "").split(/[\\/]/).filter(Boolean).pop() ?? "";
 
-// Riadok z PowerShellu, ktorému panel rozumie, s názvom na jednom riadku. `hladat` je názov,
-// program (claude, codex, agy aj antigravity) a v režime „všade" názov priečinka, pripravené
-// na porovnanie s filtrom. `priecinok` a `existuje` posiela len režim „všade".
-function platnyRiadok(r) {
+// Riadok zo skriptu, ktorému panel rozumie, s názvom na jednom riadku. `hladat` je názov,
+// program (claude, codex, agy aj antigravity), názov vzdialeného stroja a v režime „všade" názov
+// priečinka, pripravené na porovnanie s filtrom. `priecinok` a `existuje` posiela len režim
+// „všade" a vzdialený stroj. `stroj` je null pre tento počítač.
+function platnyRiadok(r, vsade, stroj) {
   if (typeof r?.id !== "string" || !OBNOVENIE[r.program] || typeof r.zmenene !== "number") return null;
   const nazov = String(r.nazov ?? "").replace(/\s+/g, " ").trim();
   if (!nazov) return null;
   const priecinok = typeof r.priecinok === "string" && r.priecinok ? r.priecinok : null;
-  const hladat = naPorovnanie(`${nazov} ${r.program} ${PROGRAMY[r.program]} ${nazovPriecinka(priecinok)}`);
-  return { id: r.id, program: r.program, nazov, zmenene: r.zmenene, bezi: r.bezi === true, hladat, priecinok, existuje: r.existuje !== false };
+  const hladat = naPorovnanie(`${nazov} ${r.program} ${PROGRAMY[r.program]} ${stroj ?? ""} ${vsade ? nazovPriecinka(priecinok) : ""}`);
+  return { id: r.id, program: r.program, nazov, zmenene: r.zmenene, bezi: r.bezi === true, hladat, priecinok, existuje: r.existuje !== false, stroj };
 }
 
 // Rozhovory, v ktorých sa nájdu všetky slová filtra. Prázdny filter nechá všetky.
@@ -295,14 +568,31 @@ function zhody(zoznam, filtr) {
   return slova.length ? zoznam.filter((r) => slova.every((s) => r.hladat.includes(s))) : zoznam;
 }
 
-// Zoznam pre priečinok `cwd`, alebo pri `vsade` zo všetkých priečinkov.
-async function citajHistoriu(cwd, vsade = false) {
+// Zoznam pre priečinok `cwd`, alebo pri `vsade` zo všetkých priečinkov, z tohto počítača alebo
+// zo vzdialeného stroja. Python beží s -I, aby nenačítal moduly z domovského priečinka stroja.
+async function citajHistoriu(cwd, vsade = false, stroj = null) {
   const argumenty = `${psRetazec(vsade ? "" : cwd)} ${vsade ? "$true" : "$false"}`;
-  const r = await exec("powershell", ["-NoProfile", "-Command", `${HISTORIA_PS} ${argumenty}`], { timeout: CITANIE_MS });
+  const r = stroj
+    ? await exec("python3", ["-I", "-c", HISTORIA_PY, vsade ? "" : cwd, vsade ? "1" : "0", KORENE.windows, KORENE.linux], { on: stroj, timeout: CITANIE_MS })
+    : await exec("powershell", ["-NoProfile", "-Command", `${HISTORIA_PS} ${argumenty}`], { timeout: CITANIE_MS });
   if (r.code !== 0) throw new Error(r.stderr || `kód ${r.code}`);
   const data = JSON.parse(r.stdout.trim());
-  const zoznam = (Array.isArray(data?.zoznam) ? data.zoznam : []).map(platnyRiadok).filter(Boolean);
+  const zoznam = (Array.isArray(data?.zoznam) ? data.zoznam : []).map((r) => platnyRiadok(r, vsade, stroj)).filter(Boolean);
   return { zoznam, spolu: typeof data?.spolu === "number" ? data.spolu : zoznam.length };
+}
+
+// Prázdny kontext čítania. Zdroj je null (tento počítač) alebo názov stroja, `casti` drží posledný
+// načítaný zoznam zdroja, `zlyhali` zdroje, ktorých posledné čítanie sa nepodarilo.
+const novyKontext = () => ({ data: null, chyba: false, nacitava: false, zdroje: [], casti: new Map(), zlyhali: new Set() });
+
+// Zloží zoznamy zdrojov do jedného podľa času zmeny. Chyba je, až keď zlyhajú všetky zdroje.
+function spojZdroje(kontext) {
+  const casti = kontext.zdroje.map((z) => kontext.casti.get(z)).filter(Boolean);
+  if (casti.length) kontext.data = {
+    zoznam: casti.flatMap((c) => c.zoznam).sort((a, b) => b.zmenene - a.zmenene),
+    spolu: casti.reduce((n, c) => n + c.spolu, 0),
+  };
+  kontext.chyba = kontext.zdroje.every((z) => kontext.zlyhali.has(z));
 }
 
 // „teraz", „12 min", „3 h", „2 d" — ako zoznam rozhovorov Claude Code vo VS Code.
@@ -330,7 +620,7 @@ export default class Historia extends View {
     this.vytvorPole();
     // Prepínač „všade" je pri každom načítaní vypnutý, prop `vsade` ho zapne (napr. pre snímku).
     this.vsade = props()?.vsade === true;
-    this.vsadeKontext = { data: null, chyba: false, nacitava: false };
+    this.vsadeKontext = novyKontext();
     // Pri `herdr-app check` nič nečítať a nespúšťať.
     if (checking()) return;
     this.obnov(cx);
@@ -362,15 +652,24 @@ export default class Historia extends View {
     const { cwd, on, space } = location(), novy = kluc();
     if (!this.kontext || (novy !== this.kontext.kluc && !this.vPoli)) {
       if (this.kontext && !zachovajFilter) this.vycistiFilter(cx);
-      this.kontext = { kluc: novy, cwd, on, space, data: null, chyba: false, nacitava: false };
+      this.kontext = { kluc: novy, cwd, on, space, ...novyKontext() };
     }
     const kontext = this.kontext;
-    if (!kontext.cwd || kontext.on || kontext.nacitava) return;
+    if (!kontext.cwd || kontext.nacitava) return;
+    // K priečinku na vzdialenom stroji sa náprotivok na tomto počítači nehľadá, čítajú sa len stroje.
+    this.nacitaj(kontext, [...(kontext.on ? [] : [null]), ...stroje(kontext.on)], (stroj) => citajHistoriu(kontext.cwd, false, stroj), cx);
+  }
+
+  // Číta všetky zdroje naraz a každý ukáže hneď, ako príde, takže nedostupný stroj nezdrží ostatné.
+  // Zdroj, ktorý zlyhal, si nechá predošlý zoznam.
+  nacitaj(kontext, zdroje, citaj, cx) {
     kontext.nacitava = true;
-    cx.spawn(async (cx) => {
-      try { kontext.data = await citajHistoriu(kontext.cwd); kontext.chyba = false; }
-      catch { kontext.chyba = true; }
-      finally { kontext.nacitava = false; cx.notify(); }
+    kontext.zdroje = zdroje;
+    let zostava = zdroje.length;
+    for (const zdroj of zdroje) cx.spawn(async (cx) => {
+      try { kontext.casti.set(zdroj, await citaj(zdroj)); kontext.zlyhali.delete(zdroj); }
+      catch { kontext.zlyhali.add(zdroj); }
+      finally { zostava -= 1; kontext.nacitava = zostava > 0; spojZdroje(kontext); cx.notify(); }
     });
   }
 
@@ -378,12 +677,7 @@ export default class Historia extends View {
   obnovVsade(cx) {
     const kontext = this.vsadeKontext;
     if (checking() || kontext.nacitava) return;
-    kontext.nacitava = true;
-    cx.spawn(async (cx) => {
-      try { kontext.data = await citajHistoriu(null, true); kontext.chyba = false; }
-      catch { kontext.chyba = true; }
-      finally { kontext.nacitava = false; cx.notify(); }
-    });
+    this.nacitaj(kontext, [null, ...stroje()], (stroj) => citajHistoriu(null, true, stroj), cx);
   }
 
   // Zapnutie načíta všetky priečinky, vypnutie sa vráti na aktuálny priečinok. Text poľa ostáva.
@@ -413,15 +707,17 @@ export default class Historia extends View {
   // Nová karta, ktorá rozhovor obnoví. V bežnom režime v aktuálnom priestore a priečinku.
   // V režime „všade" v priestore, ktorý patrí pôvodnému priečinku rozhovoru — ak taký priestor
   // je otvorený, karta pribudne doň a Herdr sa naň prepne, inak sa pre priečinok založí nový.
+  // Rozhovor zo vzdialeného stroja sa otvára vždy na tom stroji, v aktuálnom priestore, ak je na ňom.
   otvor(r) {
     const argv = OBNOVENIE[r.program](r.id);
-    if (!this.vsade) {
+    if (!this.vsade && !r.stroj) {
       run("tab.new", { space: this.kontext.space, folder: this.kontext.cwd, argv });
       return;
     }
-    const ciel = priestorPre(r.priecinok);
+    const tu = this.vsade ? null : spaces().find((s) => s.id === this.kontext.space && s.machine === r.stroj);
+    const ciel = tu ?? priestorPre(r.priecinok, r.stroj);
     if (!ciel) {
-      run("space.new", { folder: r.priecinok, argv });
+      run("space.new", { folder: r.priecinok, machine: r.stroj ?? "", argv });
       return;
     }
     run("tab.new", { space: ciel.id, folder: r.priecinok, argv });
@@ -433,25 +729,37 @@ export default class Historia extends View {
     const pic = ikona(this.program(r.program), 16, t.foreground);
     const bezPriecinka = this.vsade && !r.bezi && !r.existuje;
     const tlmeny = r.bezi || bezPriecinka;
-    return h_flex().id(`hist-${r.program}-${r.id}`).px(8).h(30).flex_none().rounded(8).items_center().gap(9)
+    const kluc = `${r.stroj ? `${r.stroj}-` : ""}${r.program}-${r.id}`;
+    return h_flex().id(`hist-${kluc}`).px(8).h(30).flex_none().rounded(8).items_center().gap(9)
       .when(!tlmeny, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(() => this.otvor(r)))
       .when(r.bezi, (el) => el.tooltip(tx("beziTip")))
       .when(bezPriecinka, (el) => el.tooltip(tx("bezPriecinka")))
       .when(Boolean(pic), (el) => el.child(pic))
       .child(div().flex_1().min_w(0).truncate().text_color(tlmeny ? t.muted : t.foreground).child(r.nazov))
-      .when(this.vsade && Boolean(r.priecinok), (el) => el.child(div().id(`hist-p-${r.program}-${r.id}`).flex_none().max_w(110).truncate()
+      .when(this.vsade && Boolean(r.priecinok), (el) => el.child(div().id(`hist-p-${kluc}`).flex_none().max_w(110).truncate()
         .text_size(11).text_color(t.dim).tooltip(r.priecinok).child(nazovPriecinka(r.priecinok))))
+      .when(Boolean(r.stroj), (el) => el.child(div().flex_none().max_w(90).truncate().px(5).rounded(4).bg(t.raised)
+        .text_size(10).text_color(t.muted).child(r.stroj)))
       .child(div().flex_none().text_size(11).text_color(r.bezi ? t.working : t.dim).child(r.bezi ? tx("bezi") : vek(r.zmenene)));
   }
 
-  // Text namiesto zoznamu: bez priečinka, iný počítač (len bežný režim), načítavanie, chyba, prázdny zoznam.
+  // Text namiesto zoznamu: bez priečinka (len bežný režim), načítavanie, chyba, prázdny zoznam.
   stav() {
     if (!this.vsade && !this.kontext?.cwd) return tx("ziadnyPriecinok");
-    if (!this.vsade && this.kontext.on) return tx("inyPocitac");
     const kontext = this.aktivny();
     if (!kontext.data) return kontext.chyba ? tx("chyba") : tx("nacitava");
     if (kontext.data.zoznam.length) return null;
+    // Prázdny zoznam platí, až keď odpovedali všetky zdroje.
+    if (kontext.zdroje.some((z) => !kontext.casti.has(z) && !kontext.zlyhali.has(z))) return tx("nacitava");
     return this.vsade ? tx("ziadneRozhovory") : tx("ziadneVPriecinku");
+  }
+
+  // Poznámky pri strojoch, z ktorých sa históriu nepodarilo načítať. Pri tomto počítači len vtedy,
+  // keď zoznam tvoria iba vzdialené stroje, inak ostáva predošlý zoznam alebo text chyby.
+  poznamky() {
+    const kontext = this.aktivny();
+    return (kontext?.zdroje ?? []).filter((z) => kontext.zlyhali.has(z) && (z || (kontext.data && !kontext.casti.has(z))))
+      .map((z) => tx("chybaZdroja", z));
   }
 
   // Pätička: s filtrom počet zhôd medzi načítanými alebo „nič sa nenašlo", bez filtra koľko z koľkých.
@@ -511,6 +819,7 @@ export default class Historia extends View {
           .child(div().font_semibold().child(tx("nadpis")))
           .when(Boolean(podnadpis), (el) => el.child(maly(podnadpis, t.dim).truncate()))))
       .child(this.pole(t))
+      .children(this.poznamky().map((text) => maly(text, t.dim).flex_none().px(14).pt(6)))
       .child(v_flex().id("historia-zoznam").flex_1().min_h(0).overflow_y_scrollbar().p(6)
         .children(najdene.slice(0, ZOBRAZIT).map((r) => this.riadok(r, t)))
         .when(Boolean(stav), (el) => el.child(div().p(8).text_size(12).text_color(t.dim).child(stav)))

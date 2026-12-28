@@ -17,6 +17,7 @@ Checklist funkcií projektu — čo je hotové a čo čaká. Bez dátumov (hist�
 - [x] rozloženia `vychytavky` a `pasova-vyroba`
 - [ ] `pas` overený v tmavej téme
 - [ ] `pas` overený s pracovníkmi `hc run`
+- [x] `historia` číta aj sedenia zo vzdialených strojov pridaných cez SSH (server s agentmi, mini PC)
 
 ## Inštalácia
 
