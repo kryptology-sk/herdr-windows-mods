@@ -35,7 +35,7 @@ The origin of the code and the licenses are described in [ORIGIN.md](ORIGIN.md).
 ## 2. Requirements
 
 - Windows 10 or 11 (tested on Windows 11).
-- Herdr App 0.1.18 and herdr-core 0.1.22. The mods run on these versions. The installer was tested on 0.1.16 and 0.1.21. Other versions may break something.
+- The mods were tested with Herdr App 0.1.21 and herdr-core 0.1.23. The installer was tested on 0.1.16 and 0.1.21. Other versions may break something.
 - Claude Code in the terminal, at least 2.1.329, runnable as `claude`. Older versions do not send records of background commands.
 - Windows PowerShell 5.1, which is part of Windows.
 - Optionally Codex CLI (`codex`) and Antigravity CLI (`agy`). Node.js (`node`) is needed by the agy status line and by the Limits panel for the hourly reading of Codex limits.
@@ -144,7 +144,8 @@ On Windows, agy splits the status line command only at spaces, and quotes do not
 ## 7. Known limitations
 
 - `agents-tree` and `panely` are copies of the shipped mods `agents` and `tabs` from Herdr App 0.1.16, and `vychytavky` is a copy of the `main` layout. They are not updated with the app. After a Herdr update they may miss new features or break. The `agents-tree` mod can be restored — rename the old one, clone the shipped one with `herdr-app do mod.clone --name agents --as agents-tree`, and in its folder apply `git apply -p4 <path>\doplnky\pr1212-mainjs.diff` then `git apply -p1 <path>\doplnky\windows-vnorenie.diff` then `git apply -p1 <path>\doplnky\zahlavie-sucty.diff` and finally `git apply -p1 <path>\doplnky\codex-ssh.diff`. If Herdr already includes #1212, skip the first diff.
-- SSH rows belong to Agents only. Opening one gives it a terminal with pinning and keyboard navigation. Unloaded conversations are subject to the usual History filters. If Python or the shared server is unavailable, existing terminal rows still work.
+- SSH rows belong to Agents only. Opening one gives it a terminal with pinning and keyboard navigation. If Python or the shared server is unavailable, existing terminal rows still work.
+- **SSH in Idle.** A chat can stay in Idle as long as a client keeps it open. Once the chat is idle and the last client releases it, [Codex 0.180.0](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/config/src/config_toml.rs#L327-L333) normally waits 60 seconds before unloading it. The visible panel checks every 10 seconds. The saved chat remains available in History under its usual filters.
 - Codex history only goes back a few days. Codex packs older threads (`.jsonl.zst`, older than about 6 days) and the panel does not read them.
 - “running” is only an estimate for Codex and agy, based on whether the conversation changed in the last 2 minutes. An idle conversation open in another tab can be clicked and would open a second copy.
 - History searches only in titles, not in the content of conversations. On remote machines it reads only Linux with `python3`, a row carries the machine name, a click opens the conversation on that machine, and the `KORENE` constant in `mods\historia\main.js` sets how Windows paths map to paths there.

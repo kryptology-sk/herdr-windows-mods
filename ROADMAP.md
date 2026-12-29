@@ -7,7 +7,7 @@ Checklist funkcií projektu — čo je hotové a čo čaká. Bez dátumov (hist�
 - [x] `agents-tree` — subagenti Claude Code a príkazy na pozadí ako riadky pod agentom
 - [x] `agents-tree` — vnorený subagent pod svojím rodičom na Windows
 - [x] `agents-tree` — súčty agentov podľa stavu a pracujúcich subagentov s príkazmi na pozadí v záhlaví panela
-- [x] `agents-tree` — načítané vlákna zo zdieľanej služby Codexu cez SSH, stav a otvorenie rovnakého vlákna v paneli Agents
+- [x] `agents-tree` — stav načítaných rozhovorov Codexu cez SSH a otvorenie rovnakého vlákna na pôvodnom stroji bez duplicitného riadka
 - [x] `limity` — čerpanie predplatného Claude, Codexu a agy s časom obnovy
 - [x] `limity` — obnova čerpania Claude počas práce ktoréhokoľvek agenta
 - [x] `limity` — hodinové čítanie čerpania Codexu a agy bez volania modelu

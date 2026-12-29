@@ -35,7 +35,7 @@ Pôvod kódu a licencie sú v [POVOD.md](POVOD.md).
 ## 2. Požiadavky
 
 - Windows 10 alebo 11 (vyskúšané na Windows 11).
-- Herdr App 0.1.18 a herdr-core 0.1.22. Na týchto verziách mody bežia, inštalátor bol vyskúšaný na 0.1.16 a 0.1.21. Na iných sa môže niečo rozbiť.
+- Mody sú overené na Herdr App 0.1.21 s herdr-core 0.1.23. Inštalátor bol vyskúšaný na 0.1.16 a 0.1.21. Na iných verziách sa môže niečo rozbiť.
 - Claude Code v termináli, aspoň 2.1.329, spustiteľný ako `claude`. Staršia verzia neposiela záznamy o príkazoch na pozadí.
 - Windows PowerShell 5.1, ktorý je súčasťou Windows.
 - Voliteľne Codex CLI (`codex`) a Antigravity CLI (`agy`). Node.js (`node`) potrebuje stavový riadok agy a panel Limity na hodinové čítanie limitov Codexu.
@@ -144,7 +144,8 @@ agy na Windows delí príkaz stavového riadku len podľa medzier a úvodzovky n
 ## 7. Známe obmedzenia
 
 - `agents-tree` a `panely` sú kópie dodávaných modov `agents` a `tabs` z Herdr App 0.1.16 a `vychytavky` je kópia rozloženia `main`. S aplikáciou sa neaktualizujú. Po aktualizácii Herdru im môžu chýbať novinky alebo sa rozbijú. Mod `agents-tree` sa dá obnoviť — premenuj starý, naklonuj dodávaný príkazom `herdr-app do mod.clone --name agents --as agents-tree` a v jeho priečinku aplikuj `git apply -p4 <cesta>\doplnky\pr1212-mainjs.diff` potom `git apply -p1 <cesta>\doplnky\windows-vnorenie.diff` potom `git apply -p1 <cesta>\doplnky\zahlavie-sucty.diff` a nakoniec `git apply -p1 <cesta>\doplnky\codex-ssh.diff`. Ak už Herdr obsahuje opravu #1212, vynechaj prvý rozdiel.
-- Riadky SSH sú iba v paneli Agents. Po otvorení dostanú bežný terminál, pripínanie a klávesovú navigáciu. Po uvoľnení vlákna službou ostáva jeho záznam v Histórii podľa jej filtrov. Ak služba alebo Python chýba, bežné terminály zostanú funkčné.
+- Riadky SSH sú iba v paneli Agents. Po otvorení dostanú bežný terminál, pripínanie a klávesovú navigáciu. Ak služba alebo Python chýba, bežné terminály zostanú funkčné.
+- **SSH v Idle.** Rozhovor môže zostať v Idle, kým ho niektorá aplikácia drží otvorený. Keď už v ňom nič nebeží a posledná aplikácia sa od neho odpojí, [Codex 0.180.0](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/config/src/config_toml.rs#L327-L333) štandardne počká 60 sekúnd a potom ho uvoľní z pamäte. Viditeľný panel kontroluje stav každých 10 sekúnd. Po zmiznutí riadka zostáva uložený rozhovor v Histórii podľa jej filtrov.
 - História Codexu siaha len pár dní dozadu. Staršie vlákna si Codex zbalí (`.jsonl.zst`, staršie než asi 6 dní) a panel ich nečíta.
 - „beží" je pri Codexe a agy len odhad podľa toho, či sa rozhovor zmenil za posledné 2 minúty. Nečinný rozhovor otvorený v inej karte sa dá kliknúť a otvoril by druhú kópiu.
 - História hľadá len v názvoch, nie v obsahu rozhovorov. Zo vzdialených strojov číta len Linux s `python3`, riadok nesie názov stroja, klik otvorí rozhovor na tom stroji a prevod ciest Windows na cesty stroja nastavuje konštanta `KORENE` v `mods\historia\main.js`.
